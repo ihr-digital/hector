@@ -289,7 +289,7 @@ needed); the three wrong ids (C7); LCA's glossary URIs contain raw spaces.
    needs the D6 restore on the LCA side first. Qualified rates follow decision 2 (flatten rated only).
 4. When task 1 lands: copy `build/site/commodity/` into the repo and commit
    `build/ledger/commodities.tsv` as `ledger/commodities.tsv` **in the same commit**, run
-   `tools/validate.py --online` locally (CI cannot reach Getty), then push.
+   `tools/validate.py --online` locally (Getty may refuse CI), then push.
 
 Nothing Jenks-derived goes to `main` until task 1 is ticked: `main` is live on
 `w3id.org/hector`.

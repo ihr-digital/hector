@@ -213,6 +213,49 @@ def _getty_reachable() -> bool:
     return res is not None and res[0] == 200
 
 
+class _Reply:
+    def __init__(self, status, body=None):
+        self.status_code, self.body = status, body
+
+    def json(self):
+        return self.body
+
+
+class _Session:
+    """Stands in for requests.Session: every request gets the same reply."""
+    def __init__(self, *reply):
+        self.reply = _Reply(*reply)
+
+    def get(self, *args, **kwargs):
+        return self.reply
+
+
+def _aat_check(label, *reply):
+    iri = V.URIRef("http://vocab.getty.edu/aat/300013073")
+    g = V.Graph()
+    g.add((V.URIRef("https://w3id.org/hector/x"), V.RDFS.seeAlso, iri))
+    g.add((iri, V.RDFS.label, V.Literal(label)))
+    return [(i.level, i.code) for i in V.check_online(V.ROOT / "x", g, _Session(*reply), {})]
+
+
+# the shape of Getty's reply, cut down (seen 2026-12-08)
+AAT_RECORD = {"_label": "saffron (spice)", "identified_by": [
+    {"type": "Identifier", "content": 300013073},
+    {"type": "Name", "content": "saffron (spice)"},
+    {"type": "Name", "content": "zafferano"}]}
+
+
+def test_aat_labels_are_read_from_a_linked_art_record():
+    assert _aat_check("zafferano", 200, AAT_RECORD) == []
+    assert _aat_check("pepper", 200, AAT_RECORD) == [("ERROR", "ONLINE-LABEL")]
+
+
+def test_an_unreadable_or_refused_aat_reply_is_not_a_verdict_on_the_data():
+    assert _aat_check("saffron", 200, {"@graph": []}) == [("WARNING", "ONLINE-UNREADABLE")]
+    assert _aat_check("saffron", 403) == [("WARNING", "ONLINE-NOTFOUND")]
+    assert _aat_check("saffron", 404) == [("ERROR", "ONLINE-NOTFOUND")]
+
+
 @online
 def test_online_wikidata_catches_a_mislabelled_id(tmp_path):
     make_repo(tmp_path)
@@ -227,10 +270,9 @@ def test_online_wikidata_catches_a_mislabelled_id(tmp_path):
 @online
 def test_online_aat_catches_a_nonexistent_id(tmp_path):
     if not _getty_reachable():
-        pytest.skip("Getty AAT cannot be reached from this network (neither the web front "
-                    "end nor SPARQL); AAT ids were NOT checked")
+        pytest.skip("Getty AAT cannot be reached from this network; AAT ids were NOT checked")
     make_repo(tmp_path)
-    assert not codes(V.validate(online=True)) & {"ONLINE-NOTFOUND", "ONLINE-LABEL"}
+    assert not codes(V.validate(online=True)) & {"ONLINE-NOTFOUND", "ONLINE-LABEL", "ONLINE-UNREADABLE"}
     # the legacy AAT id, which does not exist
     make_repo(tmp_path / "m", overrides=mutate(lambda d: d["equivalent"].__setitem__(
         0, {"id": "aat:300010621", "type": "Type", "_label": "saffron"})))

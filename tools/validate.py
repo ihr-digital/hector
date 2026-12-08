@@ -39,6 +39,7 @@ Checks (codes appear in the output):
                         no <path>/ontology.json in the checkout
   ONLINE-NOTFOUND       (--online) the authority returns 404 for the id
   ONLINE-LABEL          (--online) the document's _label matches none of the authority's labels
+  ONLINE-UNREADABLE     (--online, warning) the authority answered but no labels could be read
 """
 from __future__ import annotations
 
@@ -429,6 +430,13 @@ def norm(s: str) -> str:
     return s[:-1] if s.endswith("s") and len(s) > 3 else s
 
 
+def aat_labels(doc: dict) -> list[str]:
+    """Every name in Getty's Linked Art record of an AAT concept (preferred and alternative)."""
+    labels = [n["content"] for n in doc.get("identified_by", [])
+              if n.get("type") == "Name" and isinstance(n.get("content"), str)]
+    return labels + ([doc["_label"]] if doc.get("_label") else [])
+
+
 def authority_labels(iri: str, session, cache: dict) -> tuple[int, list[str]] | None:
     if iri in cache:
         return tuple(cache[iri])
@@ -437,20 +445,7 @@ def authority_labels(iri: str, session, cache: dict) -> tuple[int, list[str]] | 
             aid = iri.rsplit("/", 1)[1]
             r = session.get(f"https://vocab.getty.edu/aat/{aid}.jsonld", timeout=30,
                             headers={"Accept": "application/ld+json"})
-            labels = []
-            if r.status_code not in (200, 404):
-                # Getty's web front end refuses some networks (HTTP 403 from GitHub Actions,
-                # seen 2026-09-18); its SPARQL endpoint is a second route to the same data.
-                r = aat_via_sparql(aid, session)
-                labels = r.labels if r.status_code == 200 else []
-            elif r.status_code == 200:
-                for n in r.json().get("@graph", []):
-                    for key in ("http://www.w3.org/2004/02/skos/core#prefLabel",
-                                "http://www.w3.org/2004/02/skos/core#altLabel",
-                                "http://www.w3.org/2008/05/skos-xl#literalForm"):
-                        v = n.get(key)
-                        for x in (v if isinstance(v, list) else [v] if v else []):
-                            labels.append(x["@value"] if isinstance(x, dict) else x)
+            labels = aat_labels(r.json()) if r.status_code == 200 else []
         elif "wikidata.org/entity/" in iri:
             qid = iri.rsplit("/", 1)[1]
             r = session.get(f"https://www.wikidata.org/wiki/Special:EntityData/{qid}.json", timeout=30)
@@ -470,22 +465,6 @@ def authority_labels(iri: str, session, cache: dict) -> tuple[int, list[str]] | 
     return r.status_code, labels
 
 
-@dataclass
-class _Answer:
-    status_code: int
-    labels: list
-
-
-def aat_via_sparql(aid: str, session) -> _Answer:
-    q = ("SELECT ?l WHERE { ?s dc:identifier \"%s\" ; skos:inScheme aat: . "
-         "{ ?s skos:prefLabel ?l } UNION { ?s skos:altLabel ?l } }" % aid)
-    r = session.get("https://vocab.getty.edu/sparql.json", params={"query": q}, timeout=60)
-    if r.status_code != 200:
-        return _Answer(r.status_code, [])
-    labels = [b["l"]["value"] for b in r.json()["results"]["bindings"]]
-    return _Answer(200 if labels else 404, labels)
-
-
 def check_online(path: Path, g: Graph, session, cache: dict) -> list[Issue]:
     out = []
     for o in sorted({x for x in g.all_nodes() if isinstance(x, URIRef) and is_external(str(x))}, key=str):
@@ -502,6 +481,12 @@ def check_online(path: Path, g: Graph, session, cache: dict) -> list[Issue]:
             continue
         if status != 200:
             out.append(Issue(rel(path), "WARNING", "ONLINE-NOTFOUND", f"<{o}> returned HTTP {status}"))
+            continue
+        if not labels:
+            # the authority answered but we read nothing: its format has probably changed,
+            # which says nothing about whether our label is right
+            out.append(Issue(rel(path), "WARNING", "ONLINE-UNREADABLE",
+                             f"<{o}> answered, but no labels could be read from the reply"))
             continue
         auth = {norm(l) for l in labels}
         for lab in g.objects(o, RDFS.label):
